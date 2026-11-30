@@ -918,6 +918,20 @@ def get_lot(lot_id: int) -> Optional[Dict]:
     return dict(row) if row else None
 
 
+def delete_completed_inspection(lot_id: int) -> bool:
+    """Elimina un controllo concluso e le relative misure tramite cascata."""
+    conn = get_connection()
+    try:
+        with conn:
+            result = conn.execute(
+                "DELETE FROM lots WHERE id=? AND closed=1 AND cancelled=0",
+                (lot_id,),
+            )
+        return result.rowcount == 1
+    finally:
+        conn.close()
+
+
 def get_lot_history_for_setup(setup_id: int) -> List[Dict]:
     conn = get_connection()
     rows = conn.execute("""

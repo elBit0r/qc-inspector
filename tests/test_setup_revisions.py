@@ -5,10 +5,13 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from PyQt5.QtWidgets import QApplication
+import fitz
+from PyQt5.QtCore import QTimer
+from PyQt5.QtWidgets import QApplication, QDialog
 
 import qc_inspector
 from qc_inspector.database import db_manager, schema_manager
+from qc_inspector.ui import inspection_window
 from qc_inspector.ui.inspection_window import InspectionStartDialog, SampleControlRow
 
 
@@ -319,6 +322,85 @@ class SetupRevisionTests(unittest.TestCase):
             "Operatore", None, "Fornitore", None, [measurement],
         )
         self.assertEqual(db_manager.get_lot(lot_id)["final_status"], "ACCETTATO IN DEROGA")
+
+    def test_report_includes_derogation_selected_on_another_tab(self):
+        app = QApplication.instance() or QApplication([])
+        setup_id, _ = db_manager.save_programming_changes(
+            None, "Deroga", "", str(EXAMPLE_PDF), self.sampling_class_id,
+            [self._control(), dict(self._control(), balloon_num=2)], [],
+        )
+        requirements = {key: {"n": 2, "ac": 0, "re": 1} for key in ("C", "I", "N")}
+        for sequential in (False, True):
+            with self.subTest(sequential=sequential):
+                lot_code = f"DEROGA-{int(sequential)}"
+                report_path = Path(self._temporary_directory.name) / f"{lot_code}.pdf"
+                startup_data = {
+                    "setup_id": setup_id, "lot_code": lot_code, "lot_quantity": 2,
+                    "n_samples": 2, "sampling_profile": "NORMALE",
+                    "sampling_requirements": requirements, "sequential": sequential,
+                    "operator": "Operatore", "supplier": "Fornitore",
+                }
+                with patch.object(inspection_window, "MeasurementSoundPlayer"):
+                    window = inspection_window.InspectionWindow(startup_data=startup_data)
+                window._allow_close = True
+                window.show()
+                app.processEvents()
+
+                row = window.sample_stack.widget(0)._rows[0]
+                for index in range(window.sample_stack.count()):
+                    window.sample_stack.setCurrentIndex(index)
+                    for item in window.sample_stack.currentWidget()._rows:
+                        item.input.setValue(11.0 if item is row else 10.0)
+                        item.input.editingFinished.emit()
+                    if index == 0:
+                        row.chk_derogation.click()
+                self.assertTrue(row.chk_derogation.isChecked())
+                self.assertFalse(row.chk_derogation.isVisible())
+                self.assertTrue(window.btn_report.isEnabled())
+
+                dialog_exec = inspection_window.DerogationDialog.exec_
+                dialog_visibility = []
+
+                def confirm(dialog):
+                    def fill_and_accept():
+                        dialog_visibility.append(dialog.isVisible())
+                        dialog.txt_reason.setPlainText("Motivo di prova")
+                        dialog.txt_authorized_by.setText("Responsabile di prova")
+                        dialog.accept()
+
+                    QTimer.singleShot(0, fill_and_accept)
+                    return dialog_exec(dialog)
+
+                with patch.object(inspection_window.DerogationDialog, "exec_",
+                                  return_value=QDialog.Rejected) as rejected, \
+                        patch.object(inspection_window, "load_or_create_config",
+                                     return_value={"label_auto_print": "NO"}), \
+                        patch.object(inspection_window, "is_report_auto_save_enabled", return_value=False), \
+                        patch.object(inspection_window, "get_report_dir", return_value=str(report_path.parent)), \
+                        patch.object(inspection_window.QMessageBox, "question",
+                                     return_value=inspection_window.QMessageBox.Yes), \
+                        patch.object(inspection_window.QMessageBox, "information"), \
+                        patch.object(inspection_window.QMessageBox, "critical",
+                                     side_effect=lambda _, title, message: self.fail(message)), \
+                        patch.object(inspection_window.QMessageBox, "warning",
+                                     side_effect=lambda _, title, message: self.fail(message)), \
+                        patch.object(inspection_window.QFileDialog, "getSaveFileName",
+                                     return_value=(str(report_path), "")):
+                    window.btn_report.click()
+                    rejected.assert_called_once()
+                    self.assertIsNone(window._lot_id)
+                    self.assertFalse(report_path.exists())
+                    with patch.object(inspection_window.DerogationDialog, "exec_", confirm):
+                        window.btn_report.click()
+
+                self.assertEqual(dialog_visibility, [True])
+                self.assertEqual(db_manager.get_lot(window._lot_id)["final_status"],
+                                 "ACCETTATO IN DEROGA")
+                with fitz.open(report_path) as report:
+                    report_text = "\n".join(page.get_text() for page in report)
+                for text in ("LOTTO ACCETTATO IN DEROGA", "Motivo di prova",
+                             "Responsabile di prova"):
+                    self.assertIn(text, report_text)
 
     def test_setup_names_are_unique_case_insensitively(self):
         self._save_setup("Setup A")

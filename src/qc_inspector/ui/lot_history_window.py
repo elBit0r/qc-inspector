@@ -4,6 +4,7 @@ Finestra storico lotti: selezione setup, elenco lotti e rigenerazione report PDF
 """
 
 from os.path import join
+from sqlite3 import Error as SQLiteError
 
 from PyQt5.QtCore import Qt, QDate, QRectF
 from PyQt5.QtGui import QColor, QBrush, QPainter, QPen, QFont
@@ -336,6 +337,12 @@ class LotHistoryWindow(QMainWindow):
         bottom.addWidget(self.lbl_count)
         bottom.addStretch()
 
+        self.btn_delete = QPushButton("Elimina controllo")
+        self.btn_delete.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
+        self.btn_delete.clicked.connect(self._on_delete_inspection)
+        self.btn_delete.setEnabled(False)
+        bottom.addWidget(self.btn_delete)
+
         self.btn_global_report = QPushButton("Stampa Report Globale")
         self.btn_global_report.setIcon(
             self.style().standardIcon(QStyle.SP_FileDialogDetailedView)
@@ -615,7 +622,53 @@ class LotHistoryWindow(QMainWindow):
         return next((lot for lot in self._lots if lot["id"] == lot_id), None)
 
     def _update_actions(self):
-        self.btn_report.setEnabled(self._selected_lot() is not None)
+        has_selection = self._selected_lot() is not None
+        self.btn_delete.setEnabled(has_selection)
+        self.btn_report.setEnabled(has_selection)
+
+    def _on_delete_inspection(self):
+        lot = self._selected_lot()
+        if not lot:
+            return
+
+        lot_code = lot.get("lot_code") or "—"
+        date = self._format_datetime(lot.get("created_at"))
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Warning)
+        dialog.setWindowTitle("Elimina controllo")
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(f"Eliminare il controllo del lotto «{lot_code}» ({date})?")
+        dialog.setInformativeText(
+            "Verranno eliminate anche tutte le misure registrate per questo controllo. "
+            "L’operazione è irreversibile."
+        )
+        delete_button = dialog.addButton(
+            "Elimina definitivamente", QMessageBox.DestructiveRole
+        )
+        cancel_button = dialog.addButton("Annulla", QMessageBox.RejectRole)
+        dialog.setDefaultButton(cancel_button)
+        dialog.setEscapeButton(cancel_button)
+        dialog.exec_()
+        if dialog.clickedButton() is not delete_button:
+            return
+
+        try:
+            deleted = db.delete_completed_inspection(lot["id"])
+        except SQLiteError as exc:
+            QMessageBox.critical(
+                self, "Errore eliminazione",
+                f"Impossibile eliminare il controllo selezionato.\n\n{exc}",
+            )
+            return
+
+        self._refresh_lots()
+        if deleted:
+            self.statusBar().showMessage("Controllo eliminato", 5000)
+        else:
+            QMessageBox.warning(
+                self, "Controllo non disponibile",
+                "Il controllo selezionato non è più disponibile nello storico.",
+            )
 
     def _on_regenerate_report(self):
         lot = self._selected_lot()

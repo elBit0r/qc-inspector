@@ -366,7 +366,6 @@ class SampleControlRow(QWidget):
         return (
             self._pass_fail is False
             and not self._derogated
-            and self.chk_derogation.isVisible()
             and self.chk_derogation.isChecked()
         )
 
